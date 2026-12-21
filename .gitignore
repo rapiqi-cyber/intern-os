@@ -1,0 +1,21 @@
+# Environment variables (keep example templates only)
+.env*
+!.env.example
+!**/.env.example
+
+# Dependencies & build outputs
+node_modules/
+dist/
+
+# Local SQLite databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+
+# Uploaded media & logs
+server/uploads/
+*.log
+.vercel/
+.DS_Store
+Thumbs.db

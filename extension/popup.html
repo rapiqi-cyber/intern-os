@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Intern OS Clipper</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="Intern OS" class="logo" />
+        <div>
+          <h1>Intern OS Clipper</h1>
+          <p class="subtitle">Push posting to Saved column</p>
+        </div>
+      </div>
+      <span id="serverBadge" class="badge badge-muted">Checking...</span>
+    </header>
+
+    <main class="container">
+      <div class="meta-bar">
+        <span id="portalBadge" class="portal-pill">Scanning active tab...</span>
+        <button type="button" id="rescanBtn" class="link-btn">Re-scan</button>
+      </div>
+
+      <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+      <form id="clipForm" class="form">
+        <div class="field">
+          <label for="company">Company *</label>
+          <input
+            id="company"
+            name="company"
+            type="text"
+            required
+            placeholder="e.g., Intel Malaysia"
+          />
+        </div>
+
+        <div class="field">
+          <label for="role">Role / Job Title *</label>
+          <input
+            id="role"
+            name="role"
+            type="text"
+            required
+            placeholder="e.g., Packaging Process Intern"
+          />
+        </div>
+
+        <div class="field">
+          <label for="location">Location</label>
+          <input
+            id="location"
+            name="location"
+            type="text"
+            placeholder="e.g., Penang / Kulim, Malaysia"
+          />
+        </div>
+
+        <div class="field">
+          <label for="url">Job URL</label>
+          <input id="url" name="url" type="url" placeholder="https://..." />
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <label for="jdText">Extracted Job Description</label>
+            <span id="jdChars" class="char-count">0 chars</span>
+          </div>
+          <textarea
+            id="jdText"
+            name="jd_text"
+            rows="6"
+            placeholder="Job description text extracted from the page..."
+          ></textarea>
+        </div>
+
+        <div class="actions">
+          <button type="submit" id="saveBtn" class="btn-primary">
+            Save to Intern OS
+          </button>
+        </div>
+      </form>
+    </main>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
