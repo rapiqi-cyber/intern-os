@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  CheckCircle2,
+  Check,
   Clipboard,
+  Copy,
   ExternalLink,
   Kanban,
   Loader2,
@@ -10,6 +11,7 @@ import {
   Pencil,
   Plus,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Table2,
   Trash2,
@@ -17,12 +19,18 @@ import {
 } from "lucide-react";
 import {
   API_BASE,
-  analyzeJob,
   createJob,
   deleteJob,
   listJobs,
   updateJob,
 } from "../api.js";
+import { analyzeJobDescription } from "../utils/jdMatcher.js";
+import {
+  ROLE_PRESET_OPTIONS,
+  buildJobAiPrompt,
+  countEnabledSkills,
+  inferRolePreset,
+} from "../utils/skillProfile.js";
 
 const STATUSES = ["Saved", "Tailored", "Applied", "Interview", "Offer", "Rejected"];
 
@@ -56,20 +64,50 @@ function isFollowUpDueClient(job) {
   return diffDays > 5;
 }
 
-export default function HuntMode({ geminiConfigured }) {
+function scoreBadgeColor(score) {
+  if (score >= 70) return "bg-emerald-100 text-emerald-800 border-emerald-300";
+  if (score >= 40) return "bg-amber-100 text-amber-800 border-amber-300";
+  return "bg-slate-100 text-slate-700 border-slate-300";
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  ta.remove();
+}
+
+export default function HuntMode({ skillOverrides = {}, onOpenSettings }) {
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [view, setView] = useState("kanban");
   const [search, setSearch] = useState("");
-  const [analyzingId, setAnalyzingId] = useState(null);
   const [showClipperInfo, setShowClipperInfo] = useState(false);
 
-  // Modal state
+  // Per-job selected preset (defaults via inferRolePreset) & active local JD analysis
+  const [jobPresets, setJobPresets] = useState({});
+  const [localAnalyses, setLocalAnalyses] = useState({});
+  const [copiedJobId, setCopiedJobId] = useState(null);
+
+  // Job Add/Edit modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingJob, setEditingJob] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+
+  const skillCounts = useMemo(
+    () => countEnabledSkills(skillOverrides),
+    [skillOverrides]
+  );
 
   const loadJobs = async () => {
     try {
@@ -87,6 +125,23 @@ export default function HuntMode({ geminiConfigured }) {
     loadJobs();
   }, []);
 
+  // Re-compute any open JD Fit results immediately when Settings skill toggles or presets change
+  useEffect(() => {
+    setLocalAnalyses((prev) => {
+      const next = {};
+      for (const jobId of Object.keys(prev)) {
+        const job = jobs.find((j) => String(j.id) === String(jobId));
+        if (job && job.jd_text?.trim()) {
+          const preset = jobPresets[job.id] || inferRolePreset(job.role);
+          next[job.id] = analyzeJobDescription(job.jd_text, preset, skillOverrides);
+        }
+      }
+      return next;
+    });
+  }, [skillOverrides, jobPresets, jobs]);
+
+  const getPresetForJob = (job) => jobPresets[job.id] || inferRolePreset(job.role);
+
   const filteredJobs = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return jobs;
@@ -96,7 +151,7 @@ export default function HuntMode({ geminiConfigured }) {
         j.role.toLowerCase().includes(q) ||
         (j.location || "").toLowerCase().includes(q) ||
         (j.notes || "").toLowerCase().includes(q) ||
-        (j.ai_keywords || []).some((k) => k.toLowerCase().includes(q))
+        (j.jd_text || "").toLowerCase().includes(q)
     );
   }, [jobs, search]);
 
@@ -171,21 +226,43 @@ export default function HuntMode({ geminiConfigured }) {
     }
   };
 
-  const handleAnalyze = async (job) => {
+  const handlePresetChange = (job, nextPreset) => {
+    setJobPresets((prev) => ({ ...prev, [job.id]: nextPreset }));
+    if (job.jd_text?.trim()) {
+      const result = analyzeJobDescription(job.jd_text, nextPreset, skillOverrides);
+      setLocalAnalyses((prev) => ({ ...prev, [job.id]: result }));
+    }
+  };
+
+  // Instant weighted semiconductor JD Fit analysis — zero cloud API calls
+  const handleAnalyzeLocal = (job) => {
     if (!job.jd_text?.trim()) {
       setError(`Add JD text to "${job.company} — ${job.role}" first to run Analyze JD Fit.`);
       openEditModal(job);
       return;
     }
-    setAnalyzingId(job.id);
     setError("");
+    const preset = getPresetForJob(job);
+    const result = analyzeJobDescription(job.jd_text, preset, skillOverrides);
+    setLocalAnalyses((prev) => ({ ...prev, [job.id]: result }));
+  };
+
+  const handleCopyPrompt = async (job) => {
     try {
-      const updated = await analyzeJob(job.id);
-      setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+      const preset = getPresetForJob(job);
+      const analysis =
+        localAnalyses[job.id] ||
+        (job.jd_text
+          ? analyzeJobDescription(job.jd_text, preset, skillOverrides)
+          : null);
+      const prompt = buildJobAiPrompt(job, analysis, preset, skillOverrides);
+      await copyTextToClipboard(prompt);
+      setCopiedJobId(job.id);
+      setTimeout(() => {
+        setCopiedJobId((cur) => (cur === job.id ? null : cur));
+      }, 2000);
     } catch (err) {
-      setError(err.message);
-    } finally {
-      setAnalyzingId(null);
+      setError(err.message || "Could not copy prompt to clipboard.");
     }
   };
 
@@ -245,6 +322,15 @@ export default function HuntMode({ geminiConfigured }) {
               Table
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            My Skills ({skillCounts.enabled}/{skillCounts.total})
+          </button>
 
           <button
             type="button"
@@ -321,7 +407,7 @@ Content-Type: application/json
             return (
               <div
                 key={status}
-                className="min-w-[275px] lg:min-w-0 flex-1 bg-slate-100/80 rounded-2xl border border-slate-200/80 p-2.5 flex flex-col gap-2.5 snap-start"
+                className="min-w-[290px] lg:min-w-0 flex-1 bg-slate-100/80 rounded-2xl border border-slate-200/80 p-2.5 flex flex-col gap-2.5 snap-start"
               >
                 <div className="flex items-center justify-between px-1">
                   <div className="flex items-center gap-2">
@@ -354,11 +440,14 @@ Content-Type: application/json
                       <JobCard
                         key={job.id}
                         job={job}
-                        analyzing={analyzingId === job.id}
-                        geminiConfigured={geminiConfigured}
+                        preset={getPresetForJob(job)}
+                        analysis={localAnalyses[job.id] || null}
+                        copied={copiedJobId === job.id}
+                        onPresetChange={(p) => handlePresetChange(job, p)}
                         onEdit={() => openEditModal(job)}
                         onDelete={() => handleDelete(job.id)}
-                        onAnalyze={() => handleAnalyze(job)}
+                        onAnalyze={() => handleAnalyzeLocal(job)}
+                        onCopyPrompt={() => handleCopyPrompt(job)}
                         onQuickUpdate={(patch) => handleQuickUpdate(job.id, patch)}
                       />
                     ))
@@ -375,9 +464,9 @@ Content-Type: application/json
               <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
                 <th className="py-3 px-3.5 font-semibold">Company & Role</th>
                 <th className="py-3 px-3 font-semibold">Status</th>
-                <th className="py-3 px-3 font-semibold">Applied</th>
+                <th className="py-3 px-3 font-semibold">Preset</th>
                 <th className="py-3 px-3 font-semibold">EIT Letter</th>
-                <th className="py-3 px-3 font-semibold">JD Fit Keywords</th>
+                <th className="py-3 px-3 font-semibold">Weighted JD Fit</th>
                 <th className="py-3 px-3 font-semibold text-right">Actions</th>
               </tr>
             </thead>
@@ -391,6 +480,8 @@ Content-Type: application/json
               ) : (
                 filteredJobs.map((job) => {
                   const followUp = isFollowUpDueClient(job);
+                  const fit = localAnalyses[job.id];
+                  const preset = getPresetForJob(job);
                   return (
                     <tr
                       key={job.id}
@@ -407,12 +498,15 @@ Content-Type: application/json
                           )}
                         </div>
                         <div className="text-xs text-slate-600">{job.role}</div>
-                        {job.location && (
-                          <div className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5">
-                            <MapPin className="w-3 h-3" />
-                            {job.location}
-                          </div>
-                        )}
+                        <div className="text-[11px] text-slate-400 flex items-center gap-2 mt-0.5">
+                          {job.location && (
+                            <span className="inline-flex items-center gap-0.5">
+                              <MapPin className="w-3 h-3" />
+                              {job.location}
+                            </span>
+                          )}
+                          {job.date_applied && <span>Applied: {job.date_applied}</span>}
+                        </div>
                       </td>
                       <td className="py-3 px-3 align-top">
                         <select
@@ -430,8 +524,19 @@ Content-Type: application/json
                           ))}
                         </select>
                       </td>
-                      <td className="py-3 px-3 align-top text-xs text-slate-600 whitespace-nowrap">
-                        {job.date_applied || "—"}
+                      <td className="py-3 px-3 align-top">
+                        <select
+                          aria-label="Role preset"
+                          value={preset}
+                          onChange={(e) => handlePresetChange(job, e.target.value)}
+                          className="text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-slate-700 cursor-pointer"
+                        >
+                          {ROLE_PRESET_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
                       </td>
                       <td className="py-3 px-3 align-top">
                         <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
@@ -449,35 +554,68 @@ Content-Type: application/json
                         </label>
                       </td>
                       <td className="py-3 px-3 align-top max-w-xs">
-                        {job.ai_keywords?.length > 0 ? (
-                          <div className="flex flex-wrap gap-1">
-                            {job.ai_keywords.slice(0, 8).map((kw) => (
-                              <span
-                                key={kw}
-                                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-100"
-                              >
-                                {kw}
-                              </span>
-                            ))}
+                        {fit ? (
+                          <div className="space-y-1">
+                            <span
+                              className={`inline-block text-[10.5px] font-bold px-2 py-0.5 rounded-full border ${scoreBadgeColor(
+                                fit.score
+                              )}`}
+                            >
+                              {fit.score}% Match ({fit.matched.length}/{fit.totalFound})
+                            </span>
+                            <div className="flex flex-wrap gap-1">
+                              {fit.matched.slice(0, 6).map((item) => (
+                                <span
+                                  key={item.id}
+                                  title={`${item.category} (weight ${item.weight})`}
+                                  className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200"
+                                >
+                                  {item.term}
+                                </span>
+                              ))}
+                              {fit.missing.slice(0, 4).map((item) => (
+                                <span
+                                  key={item.id}
+                                  title={`${item.category} (weight ${item.weight})`}
+                                  className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200"
+                                >
+                                  -{item.term}
+                                </span>
+                              ))}
+                            </div>
                           </div>
                         ) : (
-                          <span className="text-xs text-slate-400">Not analyzed</span>
+                          <span className="text-xs text-slate-400">
+                            Click Analyze JD Fit
+                          </span>
                         )}
                       </td>
                       <td className="py-3 px-3 align-top text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => handleAnalyze(job)}
-                            disabled={analyzingId === job.id}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-50 cursor-pointer"
+                            onClick={() => handleAnalyzeLocal(job)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 cursor-pointer"
                           >
-                            {analyzingId === job.id ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Sparkles className="w-3 h-3" />
-                            )}
+                            <Sparkles className="w-3 h-3" />
                             Analyze JD Fit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyPrompt(job)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200 cursor-pointer"
+                          >
+                            {copiedJobId === job.id ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                Copy Prompt
+                              </>
+                            )}
                           </button>
                           <button
                             type="button"
@@ -624,7 +762,7 @@ Content-Type: application/json
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Job Description (JD Text — used by Analyze JD Fit)
+                  Job Description (JD Text — used by Analyze JD Fit &amp; Copy Prompt)
                 </label>
                 <textarea
                   rows={4}
@@ -677,9 +815,7 @@ function StatCard({ label, value, accent = "text-slate-900", highlight = false }
   return (
     <div
       className={`rounded-2xl border p-3 shadow-xs ${
-        highlight
-          ? "bg-amber-50 border-amber-300"
-          : "bg-white border-slate-200"
+        highlight ? "bg-amber-50 border-amber-300" : "bg-white border-slate-200"
       }`}
     >
       <div className="text-[11px] font-medium text-slate-500">{label}</div>
@@ -690,15 +826,17 @@ function StatCard({ label, value, accent = "text-slate-900", highlight = false }
 
 function JobCard({
   job,
-  analyzing,
-  geminiConfigured,
+  preset,
+  analysis,
+  copied,
+  onPresetChange,
   onEdit,
   onDelete,
   onAnalyze,
+  onCopyPrompt,
   onQuickUpdate,
 }) {
   const followUp = isFollowUpDueClient(job);
-  const [expanded, setExpanded] = useState(false);
 
   return (
     <article
@@ -794,64 +932,113 @@ function JobCard({
         </select>
       </div>
 
-      {/* Analyze JD Fit Button */}
-      <button
-        type="button"
-        onClick={onAnalyze}
-        disabled={analyzing}
-        title={
-          geminiConfigured
-            ? "Extract top 8 keywords and requirements with Gemini"
-            : "Requires GEMINI_API_KEY in .env"
-        }
-        className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-50 transition-colors cursor-pointer"
-      >
-        {analyzing ? (
-          <>
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            Analyzing JD Fit...
-          </>
-        ) : (
-          <>
-            <Sparkles className="w-3.5 h-3.5" />
-            {job.ai_keywords?.length ? "Re-Analyze JD Fit" : "Analyze JD Fit"}
-          </>
-        )}
-      </button>
+      {/* Role Preset Selector */}
+      <div className="flex items-center justify-between gap-2">
+        <label className="text-[10.5px] font-semibold text-slate-500">
+          Fit Preset:
+        </label>
+        <select
+          aria-label="JD fit role preset"
+          value={preset}
+          onChange={(e) => onPresetChange(e.target.value)}
+          className="flex-1 text-[11px] font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-slate-700 cursor-pointer"
+        >
+          {ROLE_PRESET_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </div>
 
-      {/* AI Keywords & Requirements */}
-      {job.ai_keywords?.length > 0 && (
-        <div className="space-y-1.5 pt-1">
-          <div className="flex flex-wrap gap-1">
-            {job.ai_keywords.slice(0, 8).map((kw) => (
-              <span
-                key={kw}
-                className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-slate-900 text-white"
-              >
-                {kw}
-              </span>
-            ))}
+      {/* Instant Local JD Fit + 1-Click Copy Prompt Buttons */}
+      <div className="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={onAnalyze}
+          className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11.5px] font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition-colors cursor-pointer"
+        >
+          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+          Analyze JD Fit
+        </button>
+
+        <button
+          type="button"
+          onClick={onCopyPrompt}
+          className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11.5px] font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200 transition-colors cursor-pointer"
+        >
+          {copied ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              Copied!
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5 shrink-0" />
+              Copy Prompt
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Weighted Match %, Matched Chips & Missing Chips */}
+      {analysis && (
+        <div className="space-y-2 pt-1.5 border-t border-slate-100">
+          <div className="flex items-center justify-between gap-2">
+            <span
+              className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${scoreBadgeColor(
+                analysis.score
+              )}`}
+            >
+              {analysis.score}% Fit
+            </span>
+            <span className="text-[10.5px] text-slate-500">
+              {analysis.matched.length} matched &bull; {analysis.missing.length} missing
+            </span>
           </div>
 
-          {job.ai_requirements?.length > 0 && (
-            <div>
-              <button
-                type="button"
-                onClick={() => setExpanded((v) => !v)}
-                className="text-[11px] font-semibold text-indigo-700 hover:underline cursor-pointer"
-              >
-                {expanded
-                  ? "Hide key requirements"
-                  : `View ${job.ai_requirements.length} key requirements`}
-              </button>
-              {expanded && (
-                <ul className="mt-1.5 space-y-1 text-[11px] text-slate-600 list-disc pl-4">
-                  {job.ai_requirements.map((req, idx) => (
-                    <li key={idx}>{req}</li>
-                  ))}
-                </ul>
-              )}
+          {analysis.matched.length > 0 && (
+            <div className="space-y-1">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                Matched
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {analysis.matched.map((item) => (
+                  <span
+                    key={item.id}
+                    title={`${item.category} • matched "${item.foundAs}" • weight ${item.weight}`}
+                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200"
+                  >
+                    {item.term}
+                  </span>
+                ))}
+              </div>
             </div>
+          )}
+
+          {analysis.missing.length > 0 && (
+            <div className="space-y-1">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-rose-700">
+                Missing
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {analysis.missing.map((item) => (
+                  <span
+                    key={item.id}
+                    title={`${item.category} • found "${item.foundAs}" • weight ${item.weight}`}
+                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200"
+                  >
+                    {item.term}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {analysis.totalFound === 0 && (
+            <p className="text-[11px] text-slate-500">
+              No semiconductor keywords from lexicon detected in this JD.
+            </p>
           )}
         </div>
       )}

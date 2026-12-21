@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Calendar,
   Camera,
+  Check,
+  Copy,
   Database,
   Download,
   FileDown,
@@ -28,6 +30,10 @@ import {
   savePin,
   updateLogEntry,
 } from "../utils/logbookDb.js";
+import {
+  buildWeeklyLogbookPrompt,
+  formatStructuredLogEntry,
+} from "../utils/logbookTemplates.js";
 import { exportWeeklyLogbookPdf } from "../utils/pdfExport.js";
 import {
   formatDayDate,
@@ -48,6 +54,21 @@ function blobToDataUrl(blob) {
   });
 }
 
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  ta.remove();
+}
+
 export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSettings }) {
   const [entries, setEntries] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -57,11 +78,12 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
   const [polishingId, setPolishingId] = useState(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportingDocx, setExportingDocx] = useState(false);
+  const [weeklyPromptCopied, setWeeklyPromptCopied] = useState(false);
 
   // Active capture sheet: null | 'text' | 'voice' | 'camera'
   const [captureModal, setCaptureModal] = useState(null);
 
-  // One-time PIN prompt modal
+  // Optional one-time PIN prompt modal (only used if clicking optional Cloud AI Polish)
   const [pinPromptState, setPinPromptState] = useState({
     open: false,
     reason: "",
@@ -104,19 +126,15 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
     if (resolver) resolver(null);
   };
 
-  /**
-   * Calls /api/expand with personal x-app-pin header.
-   * Prompts once if no PIN is saved yet, and re-prompts once on HTTP 401.
-   */
   const callAiExpand = useCallback(
     async (payload) => {
       let pin = getSavedPin();
       if (!pin) {
         pin = await requestPinFromUser(
-          "Enter your personal App PIN once to unlock AI polishing on this device."
+          "Optional AI Polish requires your Vercel App PIN. (Tip: Use Structured 4-Field mode or 'Copy Weekly Prompt' for zero-API-key workflow!)"
         );
         if (!pin) {
-          throw new Error("AI polish cancelled — App PIN is required.");
+          throw new Error("Optional AI polish cancelled.");
         }
       }
 
@@ -125,7 +143,7 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
       } catch (err) {
         if (err.status === 401 || err.code === "INVALID_PIN") {
           const retryPin = await requestPinFromUser(
-            "Incorrect App PIN. Please enter your personal PIN to continue."
+            "Incorrect App PIN. Re-enter PIN or cancel and use Copy Weekly Prompt instead."
           );
           if (!retryPin) {
             throw new Error("Invalid App PIN.");
@@ -198,6 +216,24 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
     }
   };
 
+  const handleCopyWeeklyPrompt = async () => {
+    if (!activeWeek) return;
+    setError("");
+    try {
+      const prompt = buildWeeklyLogbookPrompt({
+        weekStart: activeWeek.weekStart,
+        entries: activeWeek.entries,
+        language,
+        studentMeta,
+      });
+      await copyTextToClipboard(prompt);
+      setWeeklyPromptCopied(true);
+      setTimeout(() => setWeeklyPromptCopied(false), 2200);
+    } catch (err) {
+      setError(err.message || "Could not copy weekly prompt.");
+    }
+  };
+
   const handleExportPdf = async () => {
     if (!activeWeek) return;
     setExportingPdf(true);
@@ -249,11 +285,11 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
                 title="Stored locally in IndexedDB — click to Backup / Restore JSON"
               >
                 <Database className="w-3 h-3" />
-                On-Device Offline
+                Zero-API Offline
               </button>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Grouped Mon–Sat &bull; Instant offline capture &bull; Browser PDF/Word export
+              Structured 4-field entries &bull; 1-click Copy Weekly Prompt &bull; Browser PDF/Word export
             </p>
           </div>
 
@@ -285,15 +321,15 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
           </div>
         </div>
 
-        {/* Week Selector + 1-Click Browser Export Buttons */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100">
+        {/* Week Selector + Copy Weekly Prompt + 1-Click Browser Export Buttons */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100">
           <div className="flex items-center gap-2 flex-1 min-w-0">
             <Calendar className="w-4 h-4 text-slate-400 shrink-0" />
             <select
               aria-label="Select week"
               value={activeWeek?.weekStart || ""}
               onChange={(e) => setSelectedWeekStart(e.target.value)}
-              className="w-full md:w-auto text-xs sm:text-sm font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 cursor-pointer"
+              className="w-full lg:w-auto text-xs sm:text-sm font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-800 cursor-pointer"
             >
               {weeks.map((w) => (
                 <option key={w.weekStart} value={w.weekStart}>
@@ -307,9 +343,28 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
+              onClick={handleCopyWeeklyPrompt}
+              disabled={!activeWeek}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-50 cursor-pointer"
+            >
+              {weeklyPromptCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  Weekly Prompt Copied!
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy Weekly Prompt
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={handleExportPdf}
               disabled={!activeWeek || exportingPdf}
-              className="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
             >
               {exportingPdf ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -323,7 +378,7 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
               type="button"
               onClick={handleExportDocx}
               disabled={!activeWeek || exportingDocx}
-              className="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
             >
               {exportingDocx ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -362,8 +417,9 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
             No logbook entries for {activeWeek?.label || "this week"}
           </h3>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
-            Tap Type, Voice, or Camera below to log your day offline. Entries save
-            instantly to your phone (IndexedDB) and can be AI-polished anytime.
+            Tap Type (Structured 4-Field or Rough Notes), Voice, or Camera below to log
+            your day offline. Export formal PDF/Word tables or copy a weekly prompt for
+            free chat anytime.
           </p>
         </div>
       ) : (
@@ -418,7 +474,6 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
         <TypeCaptureModal
           language={language}
           onLanguageChange={setLanguage}
-          onCallAiExpand={callAiExpand}
           onClose={() => setCaptureModal(null)}
           onSaved={handleEntryAdded}
         />
@@ -427,7 +482,6 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
         <VoiceCaptureModal
           language={language}
           onLanguageChange={setLanguage}
-          onCallAiExpand={callAiExpand}
           onClose={() => setCaptureModal(null)}
           onSaved={handleEntryAdded}
         />
@@ -436,13 +490,12 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
         <CameraCaptureModal
           language={language}
           onLanguageChange={setLanguage}
-          onCallAiExpand={callAiExpand}
           onClose={() => setCaptureModal(null)}
           onSaved={handleEntryAdded}
         />
       )}
 
-      {/* One-Time Personal App PIN Modal */}
+      {/* Optional PIN Prompt Modal */}
       {pinPromptState.open && (
         <PinPromptModal
           reason={pinPromptState.reason}
@@ -456,6 +509,9 @@ export default function LogbookMode({ studentMeta, refreshSignal = 0, onOpenSett
 
 function LogEntryCard({ entry, language, polishing, onPolish, onDelete }) {
   const [showRough, setShowRough] = useState(false);
+  const hasStructured = Boolean(
+    entry.tool_equipment || entry.task || entry.observation_result || entry.takeaway
+  );
 
   return (
     <article className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
@@ -465,7 +521,7 @@ function LogEntryCard({ entry, language, polishing, onPolish, onDelete }) {
             {formatDayDate(entry.entry_date)}
           </span>
           <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 uppercase">
-            {entry.capture_type}
+            {hasStructured ? "4-Field" : entry.capture_type}
           </span>
           <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
             {entry.language === "ms" ? "Bahasa Melayu" : "English"}
@@ -497,19 +553,39 @@ function LogEntryCard({ entry, language, polishing, onPolish, onDelete }) {
           <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-line">
             {entry.formal_entry}
           </p>
-          {entry.rough_text && (
+          {(entry.rough_text || hasStructured) && (
             <button
               type="button"
               onClick={() => setShowRough((v) => !v)}
               className="text-xs text-slate-500 hover:text-slate-800 underline cursor-pointer"
             >
-              {showRough ? "Hide original rough notes" : "Show original rough notes"}
+              {showRough ? "Hide source fields" : "Show source fields / notes"}
             </button>
           )}
-          {showRough && entry.rough_text && (
-            <p className="text-xs text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-              {entry.rough_text}
-            </p>
+          {showRough && (
+            <div className="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-100 space-y-1">
+              {entry.tool_equipment && (
+                <div>
+                  <strong>Tool/Equipment:</strong> {entry.tool_equipment}
+                </div>
+              )}
+              {entry.task && (
+                <div>
+                  <strong>Task:</strong> {entry.task}
+                </div>
+              )}
+              {entry.observation_result && (
+                <div>
+                  <strong>Observation/Result:</strong> {entry.observation_result}
+                </div>
+              )}
+              {entry.takeaway && (
+                <div>
+                  <strong>Takeaway:</strong> {entry.takeaway}
+                </div>
+              )}
+              {!hasStructured && entry.rough_text && <div>{entry.rough_text}</div>}
+            </div>
           )}
         </div>
       ) : (
@@ -518,7 +594,7 @@ function LogEntryCard({ entry, language, polishing, onPolish, onDelete }) {
             Rough Draft Notes
           </div>
           <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
-            {entry.rough_text || "(Media capture — tap Polish with AI to generate formal entry)"}
+            {entry.rough_text || "(Media capture — use Copy Weekly Prompt to summarize in chat)"}
           </p>
         </div>
       )}
@@ -564,25 +640,23 @@ function LogEntryCard({ entry, language, polishing, onPolish, onDelete }) {
         </div>
       )}
 
-      {/* Polish Button */}
+      {/* Optional Serverless AI Polish (only when user explicitly clicks) */}
       <div className="pt-2 border-t border-slate-100 flex items-center justify-end">
         <button
           type="button"
           onClick={onPolish}
           disabled={polishing}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-50 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 disabled:opacity-50 cursor-pointer"
         >
           {polishing ? (
             <>
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              Polishing ({language === "ms" ? "BM" : "EN"})...
+              <Loader2 className="w-3 h-3 animate-spin" />
+              Polishing...
             </>
           ) : (
             <>
-              <Sparkles className="w-3.5 h-3.5" />
-              {entry.formal_entry
-                ? `Re-Polish in ${language === "ms" ? "Bahasa Melayu" : "English"}`
-                : `Polish with AI (${language === "ms" ? "BM" : "EN"})`}
+              <Sparkles className="w-3 h-3" />
+              Optional AI Polish ({language === "ms" ? "BM" : "EN"})
             </>
           )}
         </button>
@@ -591,63 +665,131 @@ function LogEntryCard({ entry, language, polishing, onPolish, onDelete }) {
   );
 }
 
-/* ---------- Modal 1: Type Rough Notes ---------- */
-function TypeCaptureModal({
-  language,
-  onLanguageChange,
-  onCallAiExpand,
-  onClose,
-  onSaved,
-}) {
+/* ---------- Modal 1: Structured 4-Field Entry + Quick Rough Note Mode ---------- */
+function TypeCaptureModal({ language, onLanguageChange, onClose, onSaved }) {
+  const [entryMode, setEntryMode] = useState("structured"); // 'structured' | 'rough'
   const [entryDate, setEntryDate] = useState(toIsoDate(new Date()));
+  const [locationLabel, setLocationLabel] = useState("");
+
+  // Structured 4-Field state
+  const [toolEquipment, setToolEquipment] = useState("");
+  const [task, setTask] = useState("");
+  const [observationResult, setObservationResult] = useState("");
+  const [takeaway, setTakeaway] = useState("");
+
+  // Rough mode state
   const [roughText, setRoughText] = useState("");
   const [skillsApplied, setSkillsApplied] = useState("");
-  const [locationLabel, setLocationLabel] = useState("");
+
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState("");
 
-  const handleSave = async (useAi) => {
+  const structuredPreview = useMemo(() => {
+    if (entryMode !== "structured") return "";
+    return formatStructuredLogEntry({
+      tool_equipment: toolEquipment,
+      task,
+      observation_result: observationResult,
+      takeaway,
+      language,
+    });
+  }, [entryMode, toolEquipment, task, observationResult, takeaway, language]);
+
+  const handleSave = async (e) => {
+    e.preventDefault();
+    setErr("");
+
+    if (entryMode === "structured") {
+      if (!task.trim() && !toolEquipment.trim() && !observationResult.trim()) {
+        setErr("Please fill at least Task or Tool/Equipment.");
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const formal = formatStructuredLogEntry({
+          tool_equipment: toolEquipment,
+          task,
+          observation_result: observationResult,
+          takeaway,
+          language,
+        });
+        const created = await addLogEntry({
+          entry_date: entryDate,
+          capture_type: "structured",
+          language,
+          tool_equipment: toolEquipment.trim(),
+          task: task.trim(),
+          observation_result: observationResult.trim(),
+          takeaway: takeaway.trim(),
+          rough_text: [toolEquipment, task, observationResult, takeaway]
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join(" | "),
+          formal_entry: formal,
+          skills_applied: (skillsApplied.trim() || toolEquipment.trim()),
+          location_label: locationLabel.trim(),
+        });
+        onSaved(created);
+      } catch (saveErr) {
+        setErr(saveErr.message);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (!roughText.trim()) {
       setErr("Please type your rough notes first.");
       return;
     }
     setSubmitting(true);
-    setErr("");
     try {
-      let formalEntry = "";
-      let resolvedSkills = skillsApplied.trim();
-
-      if (useAi) {
-        const expanded = await onCallAiExpand({
-          text: roughText.trim(),
-          language,
-          entryDate,
-          locationLabel: locationLabel.trim(),
-        });
-        formalEntry = expanded.formal_entry || "";
-        resolvedSkills = expanded.skills_applied || resolvedSkills;
-      }
-
       const created = await addLogEntry({
         entry_date: entryDate,
         capture_type: "text",
         language,
         rough_text: roughText.trim(),
-        formal_entry: formalEntry,
-        skills_applied: resolvedSkills,
+        formal_entry: "",
+        skills_applied: skillsApplied.trim(),
         location_label: locationLabel.trim(),
       });
       onSaved(created);
-    } catch (e) {
-      setErr(e.message);
+    } catch (saveErr) {
+      setErr(saveErr.message);
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <ModalShell title="Type Daily Log Entry" onClose={onClose}>
-      <div className="space-y-3">
+    <ModalShell title="Add Daily Logbook Entry" onClose={onClose}>
+      <form onSubmit={handleSave} className="space-y-3">
+        {/* Structured vs Rough Mode Toggle */}
+        <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-xl border border-slate-200">
+          <button
+            type="button"
+            onClick={() => setEntryMode("structured")}
+            className={`py-1.5 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
+              entryMode === "structured"
+                ? "bg-white text-slate-900 shadow-xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Structured 4-Field (Formal)
+          </button>
+          <button
+            type="button"
+            onClick={() => setEntryMode("rough")}
+            className={`py-1.5 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
+              entryMode === "rough"
+                ? "bg-white text-slate-900 shadow-xs"
+                : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            Quick Rough Note
+          </button>
+        </div>
+
         <div className="grid grid-cols-2 gap-2.5">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -662,7 +804,7 @@ function TypeCaptureModal({
           </div>
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Output Language
+              Language
             </label>
             <select
               value={language}
@@ -675,29 +817,100 @@ function TypeCaptureModal({
           </div>
         </div>
 
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Rough Daily Notes *
-          </label>
-          <textarea
-            rows={4}
-            value={roughText}
-            onChange={(e) => setRoughText(e.target.value)}
-            placeholder="e.g., Ran SEM inspection on 5 die-attach samples, noticed minor voiding near edge, plotted thickness trend in JMP with senior engineer..."
-            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
-          />
-        </div>
+        {entryMode === "structured" ? (
+          <div className="space-y-2.5">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                1. Equipment / Tool
+              </label>
+              <input
+                type="text"
+                value={toolEquipment}
+                onChange={(e) => setToolEquipment(e.target.value)}
+                placeholder="e.g., SEM/EDS, JMP SPC, CVD Reactor"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                2. Task *
+              </label>
+              <textarea
+                rows={2}
+                value={task}
+                onChange={(e) => setTask(e.target.value)}
+                placeholder="e.g., conducted cross-section inspection on 5 die-attach samples"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                3. Observation / Result
+              </label>
+              <textarea
+                rows={2}
+                value={observationResult}
+                onChange={(e) => setObservationResult(e.target.value)}
+                placeholder="e.g., Minor edge voiding (<3%) observed on 2 units; bond-line thickness remained within spec"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                4. Key Takeaway
+              </label>
+              <textarea
+                rows={2}
+                value={takeaway}
+                onChange={(e) => setTakeaway(e.target.value)}
+                placeholder="e.g., Learned how reflow ramp rate affects voiding and updated the weekly SPC log"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+              />
+            </div>
+
+            {structuredPreview && (
+              <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-2.5 space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                  Formal Logbook Preview (No AI Needed)
+                </div>
+                <p className="text-xs text-slate-800 leading-relaxed">
+                  {structuredPreview}
+                </p>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Rough Daily Notes *
+            </label>
+            <textarea
+              rows={4}
+              value={roughText}
+              onChange={(e) => setRoughText(e.target.value)}
+              placeholder="Jot down quick bullet notes; use 'Copy Weekly Prompt' later to polish the full week in free chat..."
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+            />
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Skills Applied (optional)
+              Engineering Skills (optional)
             </label>
             <input
               type="text"
               value={skillsApplied}
               onChange={(e) => setSkillsApplied(e.target.value)}
-              placeholder="SEM/EDS, JMP SPC, Die Attach"
+              placeholder={
+                entryMode === "structured"
+                  ? "Defaults to Tool / Equipment"
+                  : "SEM/EDS, JMP SPC, Die Attach"
+              }
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
             />
           </div>
@@ -717,42 +930,30 @@ function TypeCaptureModal({
 
         {err && <p className="text-xs text-rose-600">{err}</p>}
 
-        <div className="flex flex-col sm:flex-row justify-end gap-2 pt-2">
+        <div className="flex justify-end gap-2 pt-2">
           <button
             type="button"
-            disabled={submitting}
-            onClick={() => handleSave(false)}
-            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border border-slate-300 text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
           >
-            Save Offline Draft
+            Cancel
           </button>
           <button
-            type="button"
+            type="submit"
             disabled={submitting}
-            onClick={() => handleSave(true)}
-            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
           >
-            {submitting ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Sparkles className="w-4 h-4" />
-            )}
-            Polish with AI & Save
+            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+            {entryMode === "structured" ? "Save Formal Entry" : "Save Offline Draft"}
           </button>
         </div>
-      </div>
+      </form>
     </ModalShell>
   );
 }
 
-/* ---------- Modal 2: Voice Recorder (Capped at 75s / Low-Bitrate for Vercel 4.5MB limit) ---------- */
-function VoiceCaptureModal({
-  language,
-  onLanguageChange,
-  onCallAiExpand,
-  onClose,
-  onSaved,
-}) {
+/* ---------- Modal 2: Voice Recorder (Capped at 75s / Low-Bitrate) ---------- */
+function VoiceCaptureModal({ language, onLanguageChange, onClose, onSaved }) {
   const [entryDate, setEntryDate] = useState(toIsoDate(new Date()));
   const [roughText, setRoughText] = useState("");
   const [recording, setRecording] = useState(false);
@@ -835,7 +1036,7 @@ function VoiceCaptureModal({
     }
   };
 
-  const handleSubmit = async (useAi) => {
+  const handleSubmit = async () => {
     if (!audioDataUrl) {
       setErr("Record a short voice clip first.");
       return;
@@ -843,28 +1044,13 @@ function VoiceCaptureModal({
     setSubmitting(true);
     setErr("");
     try {
-      let formalEntry = "";
-      let skillsApplied = "";
-
-      if (useAi) {
-        const expanded = await onCallAiExpand({
-          text: roughText.trim(),
-          audioBase64: audioDataUrl,
-          audioMimeType,
-          language,
-          entryDate,
-        });
-        formalEntry = expanded.formal_entry || "";
-        skillsApplied = expanded.skills_applied || "";
-      }
-
       const created = await addLogEntry({
         entry_date: entryDate,
         capture_type: "voice",
         language,
         rough_text: roughText.trim(),
-        formal_entry: formalEntry,
-        skills_applied: skillsApplied,
+        formal_entry: "",
+        skills_applied: "",
         audio_data_url: audioDataUrl,
         audio_mime_type: audioMimeType,
       });
@@ -949,40 +1135,34 @@ function VoiceCaptureModal({
 
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Optional Context Note
+            Short Note / Summary (optional)
           </label>
           <input
             type="text"
             value={roughText}
             onChange={(e) => setRoughText(e.target.value)}
-            placeholder="Optional keywords or equipment ID..."
+            placeholder="e.g., CVD furnace run notes..."
             className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
           />
         </div>
 
         {err && <p className="text-xs text-rose-600">{err}</p>}
 
-        <div className="flex flex-col sm:flex-row justify-end gap-2 pt-2">
+        <div className="flex justify-end gap-2 pt-2">
           <button
             type="button"
-            disabled={submitting || !audioDataUrl}
-            onClick={() => handleSubmit(false)}
-            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border border-slate-300 text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
           >
-            Save Audio Offline
+            Cancel
           </button>
           <button
             type="button"
             disabled={submitting || !audioDataUrl}
-            onClick={() => handleSubmit(true)}
-            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            onClick={handleSubmit}
+            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
           >
-            {submitting ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Sparkles className="w-4 h-4" />
-            )}
-            Transcribe & Polish with AI
+            Save Voice Note Offline
           </button>
         </div>
       </div>
@@ -991,15 +1171,10 @@ function VoiceCaptureModal({
 }
 
 /* ---------- Modal 3: Camera Capture + Canvas Compression (max 1024px, JPEG 0.7) & Stamp ---------- */
-function CameraCaptureModal({
-  language,
-  onLanguageChange,
-  onCallAiExpand,
-  onClose,
-  onSaved,
-}) {
+function CameraCaptureModal({ language, onLanguageChange, onClose, onSaved }) {
   const [entryDate, setEntryDate] = useState(toIsoDate(new Date()));
   const [roughText, setRoughText] = useState("");
+  const [skillsApplied, setSkillsApplied] = useState("");
   const [locationLabel, setLocationLabel] = useState("");
   const [cameraActive, setCameraActive] = useState(false);
   const [stampedDataUrl, setStampedDataUrl] = useState("");
@@ -1067,7 +1242,6 @@ function CameraCaptureModal({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    // Resize to max width 1024px to keep payload compact (<4.5 MB Vercel limit)
     const scale = width > MAX_PHOTO_WIDTH ? MAX_PHOTO_WIDTH / width : 1;
     canvas.width = Math.round(width * scale);
     canvas.height = Math.round(height * scale);
@@ -1139,7 +1313,7 @@ function CameraCaptureModal({
     img.src = objUrl;
   };
 
-  const handleSubmit = async (useAi) => {
+  const handleSubmit = async () => {
     if (!stampedDataUrl) {
       setErr("Capture or choose a photo first.");
       return;
@@ -1147,29 +1321,13 @@ function CameraCaptureModal({
     setSubmitting(true);
     setErr("");
     try {
-      let formalEntry = "";
-      let skillsApplied = "";
-
-      if (useAi) {
-        const expanded = await onCallAiExpand({
-          text: roughText.trim(),
-          imageBase64: stampedDataUrl,
-          imageMimeType: "image/jpeg",
-          language,
-          entryDate,
-          locationLabel: locationLabel.trim(),
-        });
-        formalEntry = expanded.formal_entry || "";
-        skillsApplied = expanded.skills_applied || "";
-      }
-
       const created = await addLogEntry({
         entry_date: entryDate,
         capture_type: "camera",
         language,
         rough_text: roughText.trim(),
-        formal_entry: formalEntry,
-        skills_applied: skillsApplied,
+        formal_entry: "",
+        skills_applied: skillsApplied.trim(),
         photo_data_url: stampedDataUrl,
         location_label: locationLabel.trim(),
       });
@@ -1315,42 +1473,50 @@ function CameraCaptureModal({
           </div>
         )}
 
-        <div>
-          <label className="block text-xs font-semibold text-slate-700 mb-1">
-            Caption / Rough Notes (optional)
-          </label>
-          <input
-            type="text"
-            value={roughText}
-            onChange={(e) => setRoughText(e.target.value)}
-            placeholder="e.g., Die-attach oven thermal profile setup..."
-            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
-          />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Caption / Activity Note
+            </label>
+            <input
+              type="text"
+              value={roughText}
+              onChange={(e) => setRoughText(e.target.value)}
+              placeholder="e.g., Die-attach oven setup..."
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Skills / Equipment (optional)
+            </label>
+            <input
+              type="text"
+              value={skillsApplied}
+              onChange={(e) => setSkillsApplied(e.target.value)}
+              placeholder="Thermal Profiling, Die Attach"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl"
+            />
+          </div>
         </div>
 
         {err && <p className="text-xs text-rose-600">{err}</p>}
 
-        <div className="flex flex-col sm:flex-row justify-end gap-2 pt-2">
+        <div className="flex justify-end gap-2 pt-2">
           <button
             type="button"
-            disabled={submitting || !stampedDataUrl}
-            onClick={() => handleSubmit(false)}
-            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold border border-slate-300 text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-slate-600 hover:bg-slate-100 cursor-pointer"
           >
-            Save Photo Offline
+            Cancel
           </button>
           <button
             type="button"
             disabled={submitting || !stampedDataUrl}
-            onClick={() => handleSubmit(true)}
-            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            onClick={handleSubmit}
+            className="px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
           >
-            {submitting ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Sparkles className="w-4 h-4" />
-            )}
-            Analyze Photo & Polish Entry
+            Save Stamped Photo Offline
           </button>
         </div>
       </div>
@@ -1358,7 +1524,7 @@ function CameraCaptureModal({
   );
 }
 
-/* ---------- Modal 4: Personal App PIN Prompt ---------- */
+/* ---------- Modal 4: Optional Personal App PIN Prompt ---------- */
 function PinPromptModal({ reason, onSubmit, onCancel }) {
   const [pin, setPin] = useState("");
 
@@ -1369,11 +1535,11 @@ function PinPromptModal({ reason, onSubmit, onCancel }) {
   };
 
   return (
-    <ModalShell title="Enter Personal App PIN" onClose={onCancel}>
+    <ModalShell title="Optional AI Polish PIN" onClose={onCancel}>
       <form onSubmit={handleFormSubmit} className="space-y-3.5">
         <div className="flex items-start gap-2.5 bg-indigo-50 border border-indigo-200 rounded-xl p-3 text-xs text-indigo-900">
           <KeyRound className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600" />
-          <p>{reason || "Enter your personal PIN to authorize AI polishing."}</p>
+          <p>{reason || "Enter your personal PIN to authorize optional AI polishing."}</p>
         </div>
 
         <div>

@@ -15,7 +15,9 @@ import { generateWeeklyLogbookDocx } from "./docxExport.js";
 import {
   analyzeJobDescription,
   expandLogbookEntry,
+  getAiProvider,
   getGeminiModel,
+  getOllamaConfig,
   isGeminiConfigured,
 } from "./gemini.js";
 
@@ -127,10 +129,20 @@ function getMondayAndSaturday(isoDateStr) {
 
 // ---------- Health & Config ----------
 app.get("/api/health", (_req, res) => {
+  const aiProvider = getAiProvider();
+  const ollama = getOllamaConfig();
   res.json({
     ok: true,
     service: "intern-os-server",
-    model: getGeminiModel(),
+    aiProvider,
+    model:
+      aiProvider === "ollama"
+        ? ollama.model
+        : aiProvider === "gemini"
+        ? getGeminiModel()
+        : "local-rule-engine",
+    ollamaUrl: ollama.url,
+    ollamaModel: ollama.model,
     geminiConfigured: isGeminiConfigured(),
     student: getStudentMeta(),
   });
@@ -662,6 +674,10 @@ app.use((err, _req, res, _next) => {
 });
 
 app.listen(PORT, "127.0.0.1", () => {
+  const provider = getAiProvider();
+  const ollama = getOllamaConfig();
   console.log(`[Intern OS] Server running on http://localhost:${PORT}`);
-  console.log(`[Intern OS] Gemini model: ${getGeminiModel()} (configured: ${isGeminiConfigured()})`);
+  console.log(
+    `[Intern OS] AI provider: ${provider} (Ollama: ${ollama.url} / ${ollama.model}; zero API key required)`
+  );
 });

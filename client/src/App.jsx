@@ -12,6 +12,7 @@ import HuntMode from "./components/HuntMode.jsx";
 import LogbookMode from "./components/LogbookMode.jsx";
 import SettingsModal from "./components/SettingsModal.jsx";
 import { getSavedStudentMeta } from "./utils/logbookDb.js";
+import { getSkillOverrides } from "./utils/skillProfile.js";
 
 function getInitialMode() {
   const params = new URLSearchParams(window.location.search);
@@ -27,6 +28,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [logbookRefreshSignal, setLogbookRefreshSignal] = useState(0);
   const [studentMeta, setStudentMeta] = useState(() => getSavedStudentMeta());
+  const [skillOverrides, setSkillOverrides] = useState(() => getSkillOverrides());
 
   const [health, setHealth] = useState({
     ok: false,
@@ -76,7 +78,7 @@ export default function App() {
                 Intern OS
                 <span className="hidden sm:inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-400/30">
                   <Sparkles className="w-2.5 h-2.5" />
-                  {mode === "logbook" ? "PWA Offline" : health.model || "Local"}
+                  {mode === "logbook" ? "PWA Offline" : health.aiProvider || "Zero-API"}
                 </span>
               </h1>
               <p className="text-[11px] text-slate-400 truncate">
@@ -163,7 +165,10 @@ export default function App() {
         )}
 
         {mode === "hunt" ? (
-          <HuntMode geminiConfigured={health.geminiConfigured} />
+          <HuntMode
+            skillOverrides={skillOverrides}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
         ) : (
           <LogbookMode
             studentMeta={studentMeta}
@@ -179,6 +184,8 @@ export default function App() {
           onSwitchMode={switchMode}
           studentMeta={studentMeta}
           onStudentMetaChange={setStudentMeta}
+          skillOverrides={skillOverrides}
+          onSkillOverridesChange={setSkillOverrides}
           onLogbookChanged={() => setLogbookRefreshSignal((n) => n + 1)}
           onClose={() => setSettingsOpen(false)}
         />

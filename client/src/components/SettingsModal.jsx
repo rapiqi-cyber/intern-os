@@ -1,15 +1,19 @@
-import React, { useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Briefcase,
   Check,
+  CheckSquare,
   Database,
   Download,
   KeyRound,
+  RotateCcw,
+  Search,
   Upload,
   User,
   X,
 } from "lucide-react";
+import keywordData from "../data/semiconductorKeywords.json";
 import {
   exportLogbookBackupJson,
   getSavedPin,
@@ -17,6 +21,12 @@ import {
   savePin,
   saveStudentMeta,
 } from "../utils/logbookDb.js";
+import {
+  countEnabledSkills,
+  isSkillEnabled,
+  resetSkillOverrides,
+  saveSkillOverrides,
+} from "../utils/skillProfile.js";
 import { toIsoDate } from "../utils/weekUtils.js";
 
 export default function SettingsModal({
@@ -24,6 +34,8 @@ export default function SettingsModal({
   onSwitchMode,
   studentMeta,
   onStudentMetaChange,
+  skillOverrides = {},
+  onSkillOverridesChange,
   onLogbookChanged,
   onClose,
 }) {
@@ -38,9 +50,44 @@ export default function SettingsModal({
   });
   const [studentSaved, setStudentSaved] = useState(false);
 
+  const [skillQuery, setSkillQuery] = useState("");
+  const [activeCategory, setActiveCategory] = useState("all");
+
   const [replaceOnRestore, setReplaceOnRestore] = useState(false);
   const [backupMsg, setBackupMsg] = useState({ type: "", text: "" });
   const fileInputRef = useRef(null);
+
+  const skillCounts = useMemo(
+    () => countEnabledSkills(skillOverrides),
+    [skillOverrides]
+  );
+
+  const filteredKeywords = useMemo(() => {
+    const q = skillQuery.trim().toLowerCase();
+    return keywordData.keywords.filter((item) => {
+      if (activeCategory !== "all" && item.category !== activeCategory) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.id.toLowerCase().includes(q) ||
+        item.term.toLowerCase().includes(q) ||
+        (keywordData.categories[item.category] || "").toLowerCase().includes(q) ||
+        item.aliases.some((a) => a.toLowerCase().includes(q))
+      );
+    });
+  }, [skillQuery, activeCategory]);
+
+  const handleToggleSkill = (item) => {
+    const current = isSkillEnabled(item, skillOverrides);
+    const next = saveSkillOverrides({ ...skillOverrides, [item.id]: !current });
+    onSkillOverridesChange?.(next);
+  };
+
+  const handleResetSkills = () => {
+    const cleared = resetSkillOverrides();
+    onSkillOverridesChange?.(cleared);
+  };
 
   const handleSavePin = (e) => {
     e.preventDefault();
@@ -115,12 +162,14 @@ export default function SettingsModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl shadow-xl border border-slate-200 max-h-[92vh] overflow-y-auto">
-        <div className="sticky top-0 bg-white px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+      <div className="bg-white w-full sm:max-w-xl rounded-t-3xl sm:rounded-2xl shadow-xl border border-slate-200 max-h-[92vh] overflow-y-auto">
+        <div className="sticky top-0 z-10 bg-white px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div>
-            <h2 className="text-base font-bold text-slate-900">Settings & Backup</h2>
+            <h2 className="text-base font-bold text-slate-900">
+              Settings, Skills &amp; Backup
+            </h2>
             <p className="text-[11px] text-slate-500">
-              Standalone Mobile PWA &bull; Local IndexedDB Storage
+              Zero-API Offline PWA &bull; IndexedDB &amp; localStorage
             </p>
           </div>
           <button
@@ -170,13 +219,99 @@ export default function SettingsModal({
                 Hunt (Local)
               </button>
             </div>
-            <p className="text-[11px] text-slate-500">
-              Logbook Mode defaults on mobile and runs 24/7 offline. Hunt Mode connects
-              to your local desktop server (<code className="font-mono">localhost:3001</code>).
-            </p>
           </section>
 
-          {/* 2. Backup / Restore JSON */}
+          {/* 2. Customizable Semiconductor Skills Checklist (from semiconductorKeywords.json) */}
+          <section className="space-y-2.5 pt-3 border-t border-slate-100">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <CheckSquare className="w-4 h-4 text-indigo-600" />
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  My Completed Skills ({skillCounts.enabled} / {skillCounts.total})
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetSkills}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Reset Defaults
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              Toggle skills on/off as you complete labs or courses (e.g.,{" "}
+              <code className="font-mono text-[11px]">uv_vis</code>,{" "}
+              <code className="font-mono text-[11px]">sem</code>,{" "}
+              <code className="font-mono text-[11px]">jmp</code>,{" "}
+              <code className="font-mono text-[11px]">ansys_fea</code>). Saved to{" "}
+              <code className="font-mono text-[11px]">localStorage</code> and applied live
+              in Hunt Mode.
+            </p>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={skillQuery}
+                  onChange={(e) => setSkillQuery(e.target.value)}
+                  placeholder="Filter skills (e.g., sem, uv_vis, jmp, ansys_fea)..."
+                  className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                />
+              </div>
+              <select
+                aria-label="Filter skill category"
+                value={activeCategory}
+                onChange={(e) => setActiveCategory(e.target.value)}
+                className="text-xs font-medium bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-slate-700 cursor-pointer"
+              >
+                <option value="all">All Categories</option>
+                {Object.entries(keywordData.categories).map(([catKey, catLabel]) => (
+                  <option key={catKey} value={catKey}>
+                    {catLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50/70 p-2 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {filteredKeywords.map((item) => {
+                const checked = isSkillEnabled(item, skillOverrides);
+                return (
+                  <label
+                    key={item.id}
+                    className={`flex items-start gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                      checked
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-950"
+                        : "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => handleToggleSkill(item)}
+                      className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span className="min-w-0 leading-tight">
+                      <span className="font-semibold block truncate">{item.term}</span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {item.id}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
+              {filteredKeywords.length === 0 && (
+                <div className="col-span-full py-4 text-center text-xs text-slate-400">
+                  No skills match "{skillQuery}".
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* 3. Backup / Restore JSON */}
           <section className="space-y-2.5 pt-3 border-t border-slate-100">
             <div className="flex items-center gap-1.5">
               <Database className="w-4 h-4 text-emerald-600" />
@@ -184,10 +319,6 @@ export default function SettingsModal({
                 Backup / Restore JSON (IndexedDB)
               </h3>
             </div>
-            <p className="text-xs text-slate-600">
-              All logbook entries, timestamps, AI-polished text, and stamped photos live
-              locally on this device. Export a JSON snapshot anytime.
-            </p>
 
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -235,12 +366,12 @@ export default function SettingsModal({
             )}
           </section>
 
-          {/* 3. Personal App PIN */}
-          <section className="space-y-2.5 pt-3 border-t border-slate-100">
+          {/* 4. Optional Personal App PIN */}
+          <section className="space-y-2 pt-3 border-t border-slate-100">
             <div className="flex items-center gap-1.5">
-              <KeyRound className="w-4 h-4 text-indigo-600" />
+              <KeyRound className="w-4 h-4 text-slate-500" />
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Personal AI PIN (x-app-pin)
+                Optional Serverless AI PIN (Not Required)
               </h3>
             </div>
             <form onSubmit={handleSavePin} className="flex gap-2">
@@ -248,8 +379,8 @@ export default function SettingsModal({
                 type="password"
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value)}
-                placeholder="Matches Vercel APP_PIN env var"
-                className="flex-1 px-3 py-2 text-sm border border-slate-200 rounded-xl"
+                placeholder="Optional Vercel APP_PIN"
+                className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-xl"
               />
               <button
                 type="submit"
@@ -265,14 +396,9 @@ export default function SettingsModal({
                 )}
               </button>
             </form>
-            <p className="text-[11px] text-slate-500">
-              Stored in <code className="font-mono">localStorage</code> on this phone and
-              sent as <code className="font-mono">x-app-pin</code> to{" "}
-              <code className="font-mono">/api/expand</code>.
-            </p>
           </section>
 
-          {/* 4. Student Export Metadata */}
+          {/* 5. Student Export Metadata */}
           <section className="space-y-2.5 pt-3 border-t border-slate-100">
             <div className="flex items-center gap-1.5">
               <User className="w-4 h-4 text-slate-600" />
